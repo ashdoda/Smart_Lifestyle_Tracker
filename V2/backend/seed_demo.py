@@ -10,7 +10,7 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
-from app import config, db, scoring
+from app import audit, config, db, scoring
 
 DATE_COLS = [("patients", "enrolled_on", "d"), ("patient_domains", "start_date", "d"), ("patient_domains", "end_date", "d"),
              ("checkins", "checkin_day", "d"), ("checkins", "started_at", "t"), ("checkins", "completed_at", "t"),
@@ -57,6 +57,7 @@ def main():
         sys.exit(f"{target} already exists. Use --reset to replace it.")
     for ext in ("", "-wal", "-shm"):
         Path(str(target) + ext).unlink(missing_ok=True)
+    audit.reset()          # the audit trail is rebuilt with the demo data
     shutil.copyfile(a.source, target)
     con = sqlite3.connect(target)
     last = con.execute("SELECT MAX(checkin_day) FROM checkins").fetchone()[0]

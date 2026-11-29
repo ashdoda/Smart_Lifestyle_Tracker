@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 demo.db
 demo.db-*
+audit.db
+audit.db-*

@@ -3,6 +3,7 @@
 Same routes and response shapes as V1, so the front end keeps working, plus the V2 rules: free misses, popups,
 quick/full check-ins, practitioner switches, flags, rescore. Data lives in the V2 SQLite database (app.db).
 """
+import threading
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
@@ -12,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import config, db, questions as Q, scoring
+from . import audit, chat, config, db, questions as Q, scoring
 
 LENGTHS = ("quick", "full")
 Slot = Literal["morning", "evening", "weekly"]
@@ -26,12 +27,16 @@ async def lifespan(app: FastAPI):
     con = db.connect()
     db.init(con)
     con.close()
+    audit.init()
+    if config.CHAT_WARMUP:
+        threading.Thread(target=chat.warm_up, daemon=True).start()
     yield
 
 
 app = FastAPI(title="Smart Lifestyle Tracker API", version="2.0.0", lifespan=lifespan,
               description="Daily check-ins, practitioner settings and green-zone scores (V2 rules). No auth yet (hackathon prototype).")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.include_router(chat.router)
 
 
 def get_db():

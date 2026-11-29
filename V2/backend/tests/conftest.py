@@ -24,6 +24,8 @@ def clock(monkeypatch):
 @pytest.fixture()
 def client(tmp_path, monkeypatch, clock):
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", str(tmp_path / "audit_test.db"))
+    monkeypatch.setattr(config, "CHAT_WARMUP", False)
     with TestClient(app) as c:
         yield c
 

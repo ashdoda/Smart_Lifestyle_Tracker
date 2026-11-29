@@ -14,7 +14,7 @@
    HISTORY_TURNS is how many earlier messages go along with each question.
    ========================================================================== */
 const CHAT_URL = '/api/chat'; // The backend AI route. Change this if you name your route something other than /chat.
-const TIMEOUT_MS = 60000;
+const TIMEOUT_MS = 180000;
 const HISTORY_TURNS = 20;
 const CHECK_MS = 30000; // How often the Connected pill re-checks (in milliseconds).
 
@@ -34,14 +34,14 @@ const CHECK_MS = 30000; // How often the Connected pill re-checks (in millisecon
    ========================================================================== */
 
    // Sends the question to the backend and returns its reply
-async function sendToBackend(message, patientId, history, signal) {
+async function sendToBackend(message, patientId, history, signal, model) {
   // Send the question to the backend route
   const res = await fetch(CHAT_URL, {
     method: 'POST',
     // Tell the backend we are sending JSON
     headers: { 'Content-Type': 'application/json' },
     // What the backend receives: the question, the patient, and the earlier messages
-    body: JSON.stringify({ message, patient_id: patientId, history }),
+    body: JSON.stringify({ message, patient_id: patientId, history, model: model || null }),
     // Lets the box cancel the request if it takes too long
     signal,
   });
@@ -67,12 +67,27 @@ async function sendToBackend(message, patientId, history, signal) {
    Without it, the pill only checks that the chat route exists.
    ========================================================================== */
    
+// Asks the backend for this patient's 30-day summary (made once per data version, then reused)
+async function fetchSummary(patientId, model, signal) {
+  const base = CHAT_URL.replace(/\/chat$/, '');
+  const q = model ? '?model=' + encodeURIComponent(model) : '';
+  const res = await fetch(base + '/patients/' + encodeURIComponent(patientId) + '/chat/summary' + q, { signal });
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* not JSON */ }
+  return readReply(data, res);
+}
+
+// Models the backend can use, for the model picker. Returns [] if the list cannot be loaded.
+async function fetchModels(signal) {
+  try { const r = await fetch(CHAT_URL + '/models', { signal }); return r.ok ? await r.json() : []; } catch (e) { return []; }
+}
+
 // Turns the backend's answer into reply text, or an error
 function readReply(data, res) {
   // No answer or route not found means the backend is not connected
   if (!data || res.status === 404) { const e = new Error('Cannot reach the assistant.'); e.offline = true; throw e; }
-  // The backend sent an error, so show its message
-  if (!res.ok || data.error) throw new Error(data.error || 'The assistant could not answer (' + res.status + ').');
+  // The backend sent an error, so show its message (offline = the local model server is not running)
+  if (!res.ok || data.error) { const e = new Error(data.error || 'The assistant could not answer (' + res.status + ').'); e.offline = !!data.offline; throw e; }
   // All good, return the reply text
   return String(data.reply == null ? '' : data.reply);
 }
@@ -124,10 +139,12 @@ const CSS = `
 .cb-bot .cb-bubble{background:var(--sunken);color:var(--ink);border-bottom-left-radius:6px}
 .cb-err .cb-bubble{background:var(--bad-soft);color:var(--bad);border:1px solid var(--bad);border-bottom-left-radius:6px}
 .cb-retry{display:block;margin-top:6px;padding:0;border:0;background:none;color:inherit;font:inherit;font-weight:700;text-decoration:underline;cursor:pointer}
-.cb-dots{display:inline-flex;align-items:center;gap:5px;height:1.45em}
-.cb-dots i{width:7px;height:7px;border-radius:50%;background:var(--ink3);opacity:.45}
-@media (prefers-reduced-motion:no-preference){.cb-dots i{animation:cbDot 1.2s infinite ease-in-out}.cb-dots i:nth-child(2){animation-delay:.2s}.cb-dots i:nth-child(3){animation-delay:.4s}}
-@keyframes cbDot{0%,80%,100%{opacity:.3}40%{opacity:1}}
+.cb-wait{display:inline-flex;align-items:center;gap:12px;color:var(--ink2);font-size:.9rem}
+.cb-beat{display:inline-block;flex:none;width:30px;height:18px;border-radius:50%;background:var(--accent);opacity:.85;transform-origin:center}
+@media (prefers-reduced-motion:no-preference){.cb-beat{animation:cbBeat 1.2s infinite ease-in-out}}
+@keyframes cbBeat{0%,56%,100%{transform:scale(1)}14%{transform:scale(1.3,1.4)}28%{transform:scale(1)}42%{transform:scale(1.18,1.22)}}
+.cb-head-r{display:flex;align-items:center;gap:var(--s2,8px)}
+.cb-model{max-width:150px;padding:3px 8px;border:1px solid var(--line);border-radius:var(--r-ctl,12px);background:var(--surface);color:var(--ink);font:inherit;font-size:.8rem}
 .cb-form{display:flex;align-items:flex-end;gap:var(--s2,8px)}
 .cb-input{flex:1;min-width:0;min-height:42px;max-height:120px;box-sizing:border-box;resize:none;padding:10px 14px;border:var(--edge-w,1px) solid var(--edge);border-radius:var(--r-ctl,12px);background:var(--surface);color:var(--ink);font:inherit;line-height:1.4}
 .cb-input:disabled{opacity:.55;cursor:not-allowed}
@@ -147,15 +164,15 @@ function mountChatBox(host, patient) {
   const saved = memo.get('chatSize2', DEF) || DEF;
   const size = { w: Number(saved.w) || DEF.w, h: Number(saved.h) || DEF.h };
   const history = [];
-  let busy = false, dead = false, ctl = null, checker = null;
+  let busy = false, dead = false, ctl = null, checker = null, model = null;
 
   host.innerHTML = `<section class="cb-card" aria-label="Assistant chat">
-    <header class="cb-head"><h2 class="cb-title">Assistant chat</h2><span class="cb-pill" hidden></span></header>
+    <header class="cb-head"><h2 class="cb-title">Assistant chat</h2><span class="cb-head-r"><select class="cb-model" aria-label="Model" hidden></select><span class="cb-pill" hidden></span></span></header>
     <div class="cb-log" role="log" aria-live="polite" aria-label="Conversation"></div>
     <form class="cb-form"><textarea class="cb-input" rows="1" aria-label="Message" placeholder="Ask about this patient"></textarea><button type="submit" class="cb-send">Send</button></form>
     <button type="button" class="cb-grip" aria-label="Resize chat: drag, or use the arrow keys" title="Drag to resize. Double-click to reset."><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M17 5 5 17M17 11 11 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
   </section>`;
-  const card = host.querySelector('.cb-card'), log = host.querySelector('.cb-log'), pill = host.querySelector('.cb-pill');
+  const card = host.querySelector('.cb-card'), log = host.querySelector('.cb-log'), pill = host.querySelector('.cb-pill'), modelSel = host.querySelector('.cb-model');
   const form = host.querySelector('.cb-form'), input = host.querySelector('.cb-input'), send = host.querySelector('.cb-send'), grip = host.querySelector('.cb-grip');
 
   /* ---- messages ---- */
@@ -170,15 +187,17 @@ function mountChatBox(host, patient) {
     return { r, b };
   };
   const addMsg = (kind, text) => { const m = row(kind, kind === 'user' ? 'You' : 'Assistant'); m.b.appendChild(document.createTextNode(text)); toEnd(); return m.r; };
-  const addThinking = () => {
-    const m = row('bot', 'Assistant'); m.b.insertAdjacentHTML('beforeend', '<span class="cb-dots" role="status" aria-label="Thinking"><i></i><i></i><i></i></span>');
+  const addThinking = label => {
+    const m = row('bot', 'Assistant');
+    m.b.insertAdjacentHTML('beforeend', '<span class="cb-wait" role="status"><span class="cb-beat"></span><span class="cb-label"></span></span>');
+    m.b.querySelector('.cb-label').textContent = label || 'Thinking';
     toEnd();
     return m.r;
   };
-  const addError = (text, again) => {
+  const addError = (text, retry) => {
     const m = row('err', 'Error'); m.b.appendChild(document.createTextNode(text));
     const b = document.createElement('button'); b.type = 'button'; b.className = 'cb-retry'; b.textContent = 'Try again';
-    b.addEventListener('click', () => { if (busy) return; m.r.remove(); ask(again); });
+    b.addEventListener('click', () => { if (busy) return; m.r.remove(); retry(); });
     m.b.appendChild(b); toEnd();
   };
   const setPill = kind => { pill.hidden = !kind; pill.className = 'cb-pill' + (kind ? ' ' + kind : ''); pill.textContent = kind === 'ok' ? 'Connected' : kind === 'off' ? 'Not connected' : kind === 'chk' ? 'Checking' : ''; };
@@ -190,7 +209,7 @@ function mountChatBox(host, patient) {
     ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     try {
-      const reply = await sendToBackend(text, pid, history.slice(-HISTORY_TURNS), ctl.signal);
+      const reply = await sendToBackend(text, pid, history.slice(-HISTORY_TURNS), ctl.signal, model);
       if (dead) return;
       wait.remove(); addMsg('bot', reply || '(No reply)');
       history.push({ role: 'user', content: text }, { role: 'assistant', content: reply });
@@ -200,7 +219,32 @@ function mountChatBox(host, patient) {
       wait.remove();
       const slow = e && e.name === 'AbortError';
       const off = !slow && e && (e.offline || e instanceof TypeError);
-      addError(slow ? 'The assistant took too long to answer. Try again.' : off ? 'Could not reach the assistant. Check the connection and try again.' : (e && e.message) || 'Something went wrong. Try again.', text);
+      addError(slow ? 'The assistant took too long to answer. Try again.' : off ? 'Could not reach the assistant. Check the connection and try again.' : (e && e.message) || 'Something went wrong. Try again.', () => ask(text));
+      if (off) setPill('off');
+    } finally {
+      clearTimeout(timer);
+      if (!dead) { busy = false; send.disabled = false; }
+    }
+  }
+
+  // Shows the 30-day summary as the first message. The backend reuses it until the patient's data or the model changes.
+  async function loadSummary() {
+    busy = true; send.disabled = true;
+    const wait = addThinking('Summarizing the last 30 days');
+    ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+    try {
+      const reply = await fetchSummary(pid, model, ctl.signal);
+      if (dead) return;
+      wait.remove(); addMsg('bot', reply || '(No summary)');
+      history.push({ role: 'assistant', content: reply });
+      setPill('ok');
+    } catch (e) {
+      if (dead) return;
+      wait.remove();
+      const slow = e && e.name === 'AbortError';
+      const off = !slow && e && (e.offline || e instanceof TypeError);
+      addError(slow ? 'The summary took too long. Try again.' : off ? 'Not connected: the assistant could not be reached.' : (e && e.message) || 'Could not load the summary.', loadSummary);
       if (off) setPill('off');
     } finally {
       clearTimeout(timer);
@@ -220,7 +264,7 @@ function mountChatBox(host, patient) {
 
   /* ---- start state ---- */
   if (CHAT_URL) {
-    log.innerHTML = '<p class="cb-empty">Ask about this patient’s check-ins and scores.</p>';
+    log.innerHTML = '';
     setPill('chk');
     const poll = async () => {
       if (dead || busy || document.hidden) return;
@@ -229,6 +273,26 @@ function mountChatBox(host, patient) {
       if (!dead && !busy) setPill(ok ? 'ok' : 'off');
     };
     poll(); checker = setInterval(poll, CHECK_MS);
+    // Model picker (for testing models). Changing it starts a fresh conversation with that model's summary.
+    const start = () => { if (!dead && pid != null) loadSummary(); };
+    fetchModels().then(all => {
+      // Only models that are downloaded in Ollama are offered. (installed is null when Ollama cannot be reached.)
+      const list = all.filter(m => m.installed === true);
+      if (dead || !list.length) return;
+      const saved = memo.get('chatModel', null);
+      model = (list.find(m => m.name === saved) || list.find(m => m.default) || list[0]).name;
+      if (list.length < 2) return;                       // nothing to choose between, so no picker
+      modelSel.innerHTML = '';
+      list.forEach(m => { const o = document.createElement('option'); o.value = m.name; o.textContent = m.name; o.selected = m.name === model; modelSel.appendChild(o); });
+      modelSel.hidden = false;
+    }).finally(start);          // the summary waits for the model list, so the picker and the summary agree
+    modelSel.addEventListener('change', () => {
+      if (busy) { modelSel.value = model; return; }
+      model = modelSel.value; memo.set('chatModel', model);
+      log.innerHTML = ''; history.length = 0;
+      if (pid != null) loadSummary();
+    });
+    if (pid == null) log.innerHTML = '<p class="cb-empty">Ask about this patient’s check-ins and scores.</p>';
   } else {
     setPill('off'); input.disabled = true; send.disabled = true; input.placeholder = 'Not connected';
     log.innerHTML = '<p class="cb-empty">The assistant is not connected yet.</p>';
