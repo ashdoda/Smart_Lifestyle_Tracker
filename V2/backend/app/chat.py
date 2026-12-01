@@ -37,11 +37,13 @@ Rules:
 - "questions" lists each question this patient was asked in the window: how many times it was asked, answered and skipped
   (and the average answer for numeric ones), sorted with the most answered first. Use it for questions about engagement.
 - The trend labels and numbers in DATA were computed by the system. Quote them as given. Do not recalculate them.
+- A trend is the label plus change_in_points_over_window (how many points the score moved across the window). "average_score_in_window" is the mean of all scored days. It is NOT a starting or ending score, so never write "from X to Y" using it.
+- Do not use the word "engagement" in a summary. Only describe check-in counts and question counts as numbers.
 - If an area says "not enough data", say that for the area. Do not guess a trend for it.
 - Plain text, short sentences, no markdown."""
 
 SUMMARY_REQUEST = ("Write a summary of this patient's last 30 days for the clinician (about 120 words): "
-                   "first whether the overall score improved, declined or stayed steady; then each area that has a trend; "
+                   "first the overall trend label with its change_in_points_over_window and average_score_in_window; then each area that has a trend the same way; "
                    "then state, using the numbers in check_ins: how many morning and evening check-ins were missed entirely, "
                    "how many were completed with skipped questions, how many days had no check-in at all, and how many of the completed "
                    "check-ins were quick versus full. Report the data only.")
@@ -59,7 +61,7 @@ def _trend(points: list[tuple[int, float]]) -> dict:
     slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx else 0.0
     change = slope * (xs[-1] - xs[0])
     label = "improved" if change >= config.CHAT_TREND_POINTS else "declined" if change <= -config.CHAT_TREND_POINTS else "steady"
-    return {"trend": label, "scored_days": n, "change_points": round(change, 1), "average": round(my, 1)}
+    return {"trend": label, "scored_days": n, "change_in_points_over_window": round(change, 1), "average_score_in_window": round(my, 1)}
 
 
 def build_stats(con, pid: int) -> dict:
